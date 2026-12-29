@@ -148,8 +148,8 @@ if(office()){const b=await SB.from('state').select('*');if(b.error){fail(b.error
 if(GID&&!D.orders.some(o=>o.id==GID&&LIVE.includes(o.status))){stop();render()}return before!=JSON.stringify(D)}
 const typing=()=>[...document.querySelectorAll('#app select')].some(e=>e.selectedIndex!==Math.max(0,[...e.options].findIndex(o=>o.defaultSelected)))||[...document.querySelectorAll('#app input')].some(e=>e.value!=e.defaultValue||e===document.activeElement)||document.activeElement.tagName=='SELECT';
 async function enter(u){const{data:p,error}=await SB.from('profiles').select('role,approved').eq('id',u.id).maybeSingle();if(error)return fail(error);
-const r=p&&p.approved===true?{admin:'admin',staff:'ops'}[p.role]:null;if(!r){await SB.auth.signOut();return toast(p&&p.role=='rider'?(p.approved?'Your application is approved. The rider delivery screen is not ready yet.':'Your rider application is waiting for approval.'):'This account is not an approved staff account')}
-const data={role:r,rider_id:''};
+const r=p&&p.approved===true?{admin:'admin',staff:'ops',rider:'rider'}[p.role]:null;if(!r){await SB.auth.signOut();return toast(p&&p.role=='rider'?('Your rider application is waiting for approval.'):'This account is not an approved staff account')}
+const data={role:r,rider_id:r=='rider'?u.id:''};
 if(!PAGES[data.role]||data.role=='pub'){await SB.auth.signOut();return toast('This account has no valid role. Ask the admin to set it to admin, ops or rider.')}
 if(data.role=='rider'&&!data.rider_id)toast('This rider account is not linked to a rider yet. Ask the admin.');
 RID=data.rider_id||'';me=RID;$('acct').textContent='Log out';role=data.role;tab=PAGES[role][0];sel=null;await load();if(office())watch();render()}
@@ -164,7 +164,7 @@ async function refresh(){if(role=='pub'){if(tab=='Track a package'&&track){if(aw
 function listen(){if(CH)SB.removeChannel(CH);CH=SB.channel('track:'+track).on('broadcast',{event:'changed'},refresh).subscribe()}
 function watch(){if(OCH)SB.removeChannel(OCH);OCH=SB.channel('office-locations').on('postgres_changes',{event:'*',schema:'public',table:'rider_locations'},refresh).subscribe()}
 async function find(){if(!SB)return fail();track=v('tk').toUpperCase();await fetchTrack();listen();render()}
-const oldStatus=setStatus;setStatus=async function(){if(role!='rider')return oldStatus();const{error}=await SB.rpc('rider_status',{ref:sel,s:v('ns')});if(error)return fail(error);if(['Delivered','Failed delivery'].includes(v('ns')))stop();await load();render();toast('Status updated')};
+const oldStatus=setStatus;setStatus=async function(){if(role!='rider')return oldStatus();const{error}=await SB.rpc('app_rider_status',{ref:sel,s:v('ns')});if(error)return fail(error);if(['Delivered','Failed delivery'].includes(v('ns')))stop();await load();render();toast('Status updated')};
 function stop(){if(GW!=null)navigator.geolocation.clearWatch(GW);if(GID)SB.rpc('rider_loc',{ref:GID,l:null}).then(()=>{});GW=GID=null}
 function share(){if(GID==sel){stop();return render()}stop();const o=cur();if(!LIVE.includes(o.status))return toast('Sharing starts once the delivery is assigned or on the way');if(!navigator.geolocation)return toast('This phone cannot share location');GID=o.id;LT=0;
 GW=navigator.geolocation.watchPosition(async p=>{if(!GID||Date.now()-LT<5000)return;LT=Date.now();const{error}=await SB.rpc('rider_loc',{ref:GID,l:{lat:p.coords.latitude,lng:p.coords.longitude,at:LT}});if(error){fail(error);if(/not allowed/.test(error.message)){stop();render()}}},e=>{if(e.code!==1)return toast('GPS signal is weak. Still trying.');toast('Allow location access, then try again');stop();render()},{enableHighAccuracy:true,maximumAge:5000});
@@ -266,9 +266,8 @@ const before=render;render=()=>{before();if(role!='rider'||!sel)return;const o=c
 document.querySelectorAll('#app [onclick="share()"]').forEach(b=>b.remove());const d=document.createElement('div');d.className='card';
 let h='<h2>Trip</h2><p><b>Pickup:</b> '+esc(o.pa)+'<br>'+esc(o.sn)+', '+esc(o.sp)+'</p><p><b>Destination:</b> '+esc(o.da)+'<br>'+esc(o.rn)+', '+esc(o.rp)+'</p><p id="gps">'+esc(status||'GPS off')+'</p>';
 const btn=(t,f,a)=>'<button onclick=\''+'riderDo("'+f+'",'+JSON.stringify(a)+')\'>'+t+'</button> ';
-if(['Rider assigned','Assigned to partner rider'].includes(o.status))h+=o.accepted?btn('Start delivery','rider_status',{ref:o.id,s:'Picked up'}):btn('Accept delivery','rider_accept',{ref:o.id});
-if(LIVE.includes(o.status))h+='<button onclick="share()">'+(GID==o.id?'Stop sharing':'Share My Live Location')+'</button> ';
-if(['Picked up','In transit','Out for delivery'].includes(o.status))h+=btn('Complete delivery','rider_status',{ref:o.id,s:'Delivered'});
+if(['Rider assigned','Assigned to partner rider'].includes(o.status))h+=o.accepted?btn('Start delivery','app_rider_status',{ref:o.id,s:'Picked up'}):btn('Accept delivery','app_rider_accept',{ref:o.id});
+if(['Picked up','In transit','Out for delivery'].includes(o.status))h+=btn('Complete delivery','app_rider_status',{ref:o.id,s:'Delivered'});
 d.innerHTML=h;$('app').appendChild(d)};
 addEventListener('offline',()=>gps('No internet. Waiting to reconnect.'));
 addEventListener('online',()=>{if(!SB)return;last=null;if(role=='pub'&&track)listen();else if(office())watch();refresh()});
@@ -460,7 +459,7 @@ if($('trs'))$('trs').onclick=()=>{q=v('trq').toUpperCase();render()};
 const tk=$('tk');if(tk&&role=='pub'&&!track){try{tk.defaultValue=localStorage.getItem(KEEP)||''}catch(x){}}
 if($('trmap')&&window.L){const p=[R.loc.lat,R.loc.lng];map=L.map('trmap').setView(p,16);layers(map);L.circleMarker(p,{radius:11,color:'#fff',weight:3,fillColor:Date.now()-R.loc.at<60000?'#fc6105':'#888',fillOpacity:1}).addTo(map)}
 const o=sel&&cur();if(o){const h=document.querySelector('#app .card');if(h&&o.trn)h.insertAdjacentHTML('afterbegin',`<p><b>${esc(o.trn)}</b>, last updated ${when(o.log[o.log.length-1][1])}</p>`);
-if(role=='rider'){const n={'Picked up':'In transit','In transit':'Out for delivery'}[o.status];if(n){const b=document.createElement('button');b.textContent='Mark '+n.toLowerCase();b.onclick=()=>riderDo('rider_status',{ref:o.id,s:n});$('app').appendChild(b)}}}};
+if(role=='rider'){const n={'Picked up':'In transit','In transit':'Out for delivery'}[o.status];if(n){const b=document.createElement('button');b.textContent='Mark '+n.toLowerCase();b.onclick=()=>riderDo('app_rider_status',{ref:o.id,s:n});$('app').appendChild(b)}}}};
 render();
 })();
 </script>
@@ -631,6 +630,44 @@ if(error)return fail(error);if(!data||!data.length)return toast('Nothing changed
 apps=apps.filter(x=>x.id!=id);
 if(yes){if(!D.riders.some(r=>r.id==id))D.riders.push({id,name:a.full_name,phone:a.phone,loc:(a.details||{}).town||'',type:'Independent (Osogbo)',avail:'Available'});done('Rider approved')}else{render();toast('Application rejected')}}finally{busy=false}};
 const before=render;let last='';render=()=>{before();const t=role=='admin'?tab:'';if(t=='Rider applications'&&last!=t){last=t;loadApps()}else last=t};
+render();
+})();
+</script>
+<script>
+(()=>{
+PAGES.rider.push('My report');PAGES.admin.push('Rider reports');PAGES.ops.push('Rider reports');
+const reports=o=>(o.reports||[]).map(r=>'<p>'+esc(r.text)+'<br><small>'+new Date(r.at).toLocaleString()+'</small></p>').join('');
+const count=(l)=>'Total: '+l.length+'. Delivered: '+l.filter(o=>o.status=='Delivered').length+'. Failed: '+l.filter(o=>o.status=='Failed delivery').length+'. In progress: '+l.filter(o=>LIVE.includes(o.status)).length+'.';
+const card=o=>'<div class="card"><h2>'+esc(o.trn||o.id)+'</h2><p>'+esc(o.status)+', '+esc(o.da||'')+'</p>'+reports(o)+'</div>';
+VIEW['My report']=()=>'<h1>My report</h1><div class="card">'+count(D.orders)+'</div>'+D.orders.filter(o=>(o.reports||[]).length).map(card).join('');
+VIEW['Rider reports']=()=>{const ids=[...new Set(D.orders.map(o=>o.rider).filter(Boolean))];return'<h1>Rider reports</h1>'+(ids.length?ids.map(id=>{const l=D.orders.filter(o=>o.rider==id);return'<h2>'+esc((D.riders.find(r=>r.id==id)||{}).name||'Unknown rider')+'</h2><div class="card">'+count(l)+'</div>'+l.filter(o=>(o.reports||[]).length).map(card).join('')}).join(''):'<div class="card">No deliveries assigned yet.</div>')};
+let busy=false;
+window.sendReport=async()=>{if(busy)return;const note=v('rrp');if(!note)return toast('Write your report first');busy=true;
+try{const{error}=await SB.rpc('app_rider_report',{ref:sel,note});if(error)return fail(error);$('rrp').value='';await load();render();toast('Report sent')}finally{busy=false}};
+const before=render;render=()=>{before();if(!sel||role=='pub')return;const o=cur();if(!o)return;const d=document.createElement('div');d.className='card';
+d.innerHTML=role=='rider'?'<h2>Delivery report</h2>'+reports(o)+inp('rrp','What happened on this delivery?')+'<button onclick="sendReport()">Send report</button>':'<h2>Rider reports</h2>'+(reports(o)||'<p>None yet.</p>');$('app').appendChild(d)};
+render();
+})();
+</script>
+<style>body.riderportal header{background:#0a5c46!important}</style>
+<script>
+(()=>{
+PAGES.pub.splice(1,0,'Rider login');
+PAGES.rider.splice(0,PAGES.rider.length,'Dashboard','My deliveries','My report');
+VIEW['Rider login']=()=>form('Rider login',inp('rem','Email','','email')+inp('rpw','Password','','password'),'riderLogin()','Log in as rider')+'<div class="card">Not a rider yet? <button onclick="go(\'Become a rider\')">Apply to ride</button></div>';
+VIEW['Dashboard']=()=>{const l=D.orders,fresh=l.filter(o=>['Rider assigned','Assigned to partner rider'].includes(o.status)),active=l.filter(o=>LIVE.includes(o.status)&&!fresh.includes(o));
+const box=(t,n)=>'<div class="card" style="margin:0;text-align:center">'+t+'<br><b style="font-size:1.6em">'+n+'</b></div>';
+return'<h1>Rider dashboard</h1><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">'+box('New orders',fresh.length)+box('In progress',active.length)+box('Delivered',l.filter(o=>o.status=='Delivered').length)+box('Failed',l.filter(o=>o.status=='Failed delivery').length)+'</div><h2>Orders to handle</h2>'+(fresh.length+active.length?fresh.concat(active).map(o=>'<div class="card"><p><b>'+esc(o.trn||o.id)+'</b><br>'+esc(o.status)+'<br>Pickup: '+esc(o.pa||'')+'<br>Deliver to: '+esc(o.da||'')+'</p><button onclick="open_(\''+esc(o.id)+'\')">Open order</button></div>').join(''):'<div class="card">No orders waiting. New orders appear here when the office assigns them to you.</div>')};
+let busy=false;
+async function signIn(email,password,rider){if(busy)return;if(!SB)return toast('Could not connect. Reload the page.');if(!email||!password)return toast('Enter your email and password');busy=true;
+try{const{data,error}=await SB.auth.signInWithPassword({email,password});if(error)return fail(error);
+const p=await SB.from('profiles').select('role').eq('id',data.user.id).maybeSingle();if(p.error){await SB.auth.signOut();return fail(p.error)}
+const isRider=!!p.data&&p.data.role=='rider';if(isRider!=rider){await SB.auth.signOut();return toast(rider?'This is not a rider account. Staff use Staff login.':'Riders must use Rider login.')}
+await enter(data.user)}finally{busy=false}}
+login=()=>signIn(v('em'),$('pw').value,false);
+window.riderLogin=()=>signIn(v('rem'),$('rpw').value,true);
+const before=render;render=()=>{before();document.body.classList.toggle('riderportal',role=='rider')};
+if(location.hash=='#rider'&&role=='pub')tab='Rider login';
 render();
 })();
 </script>
